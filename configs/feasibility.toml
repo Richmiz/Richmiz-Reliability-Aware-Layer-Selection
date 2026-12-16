@@ -1,0 +1,14 @@
+# Bounded, unmarked feasibility check. These settings do not configure the paired pilot.
+model_id = "facebook/dinov2-small"
+model_revision = "ed25f3a31f01632728cabb09d1542f84ab7b0056"
+seed = 11
+epochs = 3
+batch_size = 16
+learning_rate = 0.001
+require_cuda = true
+
+# Reserve 32 MiB for the small head-only epoch archives and receipts.
+minimum_drive_bytes = 33554432
+
+# A development-only indicator that the frozen backbone warrants further testing.
+minimum_development_auroc = 0.60

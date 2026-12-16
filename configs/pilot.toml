@@ -1,0 +1,38 @@
+# Draft settings for review before the first paired experiment.
+status = "draft"
+
+[data]
+development_source = "BUS-BRA"
+group_by = "patient"
+task = "benign_vs_malignant"
+
+[backbone]
+model_id = "facebook/dinov2-small"
+# Record the verified upstream commit SHA before freezing the training config.
+
+[training]
+# Suggested seed values. Reuse the same list in every training condition.
+seeds = [11, 23, 37]
+target_projections = ["query", "value"]
+
+[cue]
+training_conditions = ["correlated", "randomized"]
+# Target alignment within each class for the correlated condition.
+correlated_alignment = 0.85
+
+[placements.early]
+# Block numbers in this file are one-based.
+blocks = [1, 2, 3, 4]
+rank = 3
+
+[placements.late]
+blocks = [9, 10, 11, 12]
+rank = 3
+
+[placements.uniform]
+blocks = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+rank = 1
+
+[placements.frozen]
+blocks = []
+rank = 0
