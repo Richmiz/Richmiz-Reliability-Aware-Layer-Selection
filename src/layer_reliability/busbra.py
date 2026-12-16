@@ -47,6 +47,18 @@ class PreparedBusBra:
     split_sha256: str
 
 
+@dataclass(frozen=True)
+class PreparedBusBraPilot:
+    image_dir: Path
+    train: Sequence[ImageRecord]
+    development: Sequence[ImageRecord]
+    calibration: Sequence[ImageRecord]
+    pilot: Sequence[ImageRecord]
+    audit: dict
+    archive_sha256: str
+    split_sha256: str
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -217,14 +229,7 @@ def _partition_patients(rows: list[dict], excluded_patients: set[str]) -> dict[s
     return buckets
 
 
-def prepare_busbra(cache_dir: Path) -> PreparedBusBra:
-    """Download/verify BUS-BRA and return patient-disjoint train/development data.
-
-    ``cache_dir`` is expected to be outside Git (the project uses E:/.../data/cache).
-    Verify the immutable Zenodo release before extraction and keep all views of
-    each patient and lesion together. Cross-patient duplicate candidates are
-    excluded before partitioning.
-    """
+def _load_busbra_partitions(cache_dir: Path):
     cache_dir = Path(cache_dir).expanduser().resolve()
     archive = _find_archive(cache_dir)
     archive_sha256 = _verify_archive(archive)
@@ -305,9 +310,34 @@ def prepare_busbra(cache_dir: Path) -> PreparedBusBra:
         "published_5fold": _published_fold_audit(dataset, "5-fold-cv.csv"),
         "published_10fold": _published_fold_audit(dataset, "10-fold-cv.csv"),
     }
+
     def records(name: str) -> tuple[ImageRecord, ...]:
         return tuple(ImageRecord(row["path"], row["patient_id"], row["lesion_id"], row["label"])
                      for row in sorted(partitions[name], key=lambda item: item["path_key"]))
 
+    return image_dir, records, audit, archive_sha256, split_sha256
+
+
+def prepare_busbra(cache_dir: Path) -> PreparedBusBra:
+    """Download/verify BUS-BRA and return patient-disjoint train/development data."""
+    image_dir, records, audit, archive_sha256, split_sha256 = _load_busbra_partitions(cache_dir)
     return PreparedBusBra(image_dir, records("train"), records("development"), audit,
                           archive_sha256, split_sha256)
+
+
+def prepare_busbra_pilot(cache_dir: Path) -> PreparedBusBraPilot:
+    """Download/verify BUS-BRA and return train, development, calibration, and pilot splits.
+
+    The confirmation split remains sealed and is not exposed here.
+    """
+    image_dir, records, audit, archive_sha256, split_sha256 = _load_busbra_partitions(cache_dir)
+    return PreparedBusBraPilot(
+        image_dir=image_dir,
+        train=records("train"),
+        development=records("development"),
+        calibration=records("calibration"),
+        pilot=records("pilot"),
+        audit=audit,
+        archive_sha256=archive_sha256,
+        split_sha256=split_sha256,
+    )

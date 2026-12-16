@@ -1,5 +1,5 @@
-# Draft settings for review before the first paired experiment.
-status = "draft"
+# Paired cue pilot settings (4 arms x 2 regimes x 3 seeds = 24 fits).
+status = "active"
 
 [data]
 development_source = "BUS-BRA"
@@ -8,20 +8,29 @@ task = "benign_vs_malignant"
 
 [backbone]
 model_id = "facebook/dinov2-small"
-# Record the verified upstream commit SHA before freezing the training config.
+model_revision = "ed25f3a31f01632728cabb09d1542f84ab7b0056"
 
 [training]
-# Suggested seed values. Reuse the same list in every training condition.
 seeds = [11, 23, 37]
 target_projections = ["query", "value"]
+lora_scaling = 1.0
+epochs = 8
+batch_size = 16
+learning_rate = 3e-4
+weight_decay = 0.01
 
 [cue]
 training_conditions = ["correlated", "randomized"]
-# Target alignment within each class for the correlated condition.
 correlated_alignment = 0.85
+border_px = 8
+calibration_alignment = 0.50
+
+[analysis]
+bootstrap_resamples = 2000
+bootstrap_seed = 42
 
 [placements.early]
-# Block numbers in this file are one-based.
+# Block numbers are one-based.
 blocks = [1, 2, 3, 4]
 rank = 3
 

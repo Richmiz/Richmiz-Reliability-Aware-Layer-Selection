@@ -5,7 +5,7 @@ This study tests whether early and late LoRA adapters learn to rely on a planted
 ## Start here
 
 1. Read the [pilot protocol](docs/pilot-protocol.md) and use the [data intake checklist](data/README.md) to qualify BUS-BRA.
-2. Open [Colab setup](notebooks/00_colab_setup.ipynb) in Google Colab to clone the public repository, verify GPU availability, and install dependencies (no GitHub token required).
+2. Open [Run study](notebooks/01_run_study.ipynb) in Google Colab (with a GPU runtime) to run Gate 1 (unmarked feasibility + cue visibility), Stage 2 (the 24-fit paired cue pilot), and Stage 3 (patient-level bootstrap analysis) — no GitHub token required.
 3. For the one-model trial, see the [feasibility run](docs/feasibility-run.md). The setup notebook checks Drive storage. The run script repeats that check from the training runtime before fitting the head.
 
 ## Project layout
