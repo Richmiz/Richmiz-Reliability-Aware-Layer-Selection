@@ -1,0 +1,56 @@
+# Sealed confirmation run on the untouched 55-patient BUS-BRA holdout
+# using a distinct corner-marker cue family and hypotheses locked from the pilot.
+status = "locked_confirmation"
+
+[data]
+development_source = "BUS-BRA"
+group_by = "patient"
+task = "benign_vs_malignant"
+eval_split = "confirmation"
+
+[backbone]
+model_id = "facebook/dinov2-small"
+model_revision = "ed25f3a31f01632728cabb09d1542f84ab7b0056"
+
+[training]
+seeds = [11, 23, 37]
+target_projections = ["query", "value"]
+lora_scaling = 1.0
+epochs = 8
+batch_size = 16
+learning_rate = 3e-4
+weight_decay = 0.01
+
+[cue]
+cue_family = "corner_marker"
+training_conditions = ["correlated", "randomized"]
+correlated_alignment = 0.85
+border_px = 8
+marker_px = 24
+calibration_alignment = 0.50
+
+[locked_from_pilot]
+pilot_calibrated_contrast = -0.0935
+pilot_uncalibrated_contrast = 0.1195
+expected_calibrated_sign = "negative"
+expected_sign_flip = true
+
+[analysis]
+bootstrap_resamples = 2000
+bootstrap_seed = 42
+
+[placements.early]
+blocks = [1, 2, 3, 4]
+rank = 3
+
+[placements.late]
+blocks = [9, 10, 11, 12]
+rank = 3
+
+[placements.uniform]
+blocks = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+rank = 1
+
+[placements.frozen]
+blocks = []
+rank = 0

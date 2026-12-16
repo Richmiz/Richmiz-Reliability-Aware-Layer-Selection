@@ -59,6 +59,18 @@ class PreparedBusBraPilot:
     split_sha256: str
 
 
+@dataclass(frozen=True)
+class PreparedBusBraConfirmation:
+    image_dir: Path
+    train: Sequence[ImageRecord]
+    development: Sequence[ImageRecord]
+    calibration: Sequence[ImageRecord]
+    confirmation: Sequence[ImageRecord]
+    audit: dict
+    archive_sha256: str
+    split_sha256: str
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -337,6 +349,21 @@ def prepare_busbra_pilot(cache_dir: Path) -> PreparedBusBraPilot:
         development=records("development"),
         calibration=records("calibration"),
         pilot=records("pilot"),
+        audit=audit,
+        archive_sha256=archive_sha256,
+        split_sha256=split_sha256,
+    )
+
+
+def prepare_busbra_confirmation(cache_dir: Path) -> PreparedBusBraConfirmation:
+    """Download/verify BUS-BRA and expose the sealed confirmation split for confirmatory evaluation."""
+    image_dir, records, audit, archive_sha256, split_sha256 = _load_busbra_partitions(cache_dir)
+    return PreparedBusBraConfirmation(
+        image_dir=image_dir,
+        train=records("train"),
+        development=records("development"),
+        calibration=records("calibration"),
+        confirmation=records("confirmation"),
         audit=audit,
         archive_sha256=archive_sha256,
         split_sha256=split_sha256,

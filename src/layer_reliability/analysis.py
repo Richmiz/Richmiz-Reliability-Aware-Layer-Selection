@@ -81,6 +81,8 @@ def analyze_pilot(
     pilot_dir: Path,
     bootstrap_resamples: int = 2000,
     bootstrap_seed: int = 42,
+    report_title: str = "Paired Cue Pilot Analysis",
+    check_confirmation_hypotheses: bool = False,
 ) -> dict[str, Any]:
     """Compute primary contrast, per-arm penalties, secondary diagnostics, and bootstrap CIs."""
     pilot_dir = Path(pilot_dir)
@@ -177,13 +179,48 @@ def analyze_pilot(
         }
     results["secondary_diagnostics"] = secondary
 
+    if check_confirmation_hypotheses:
+        cal_est = results["calibrated"]["primary_contrast"]
+        cal_ci = results["calibrated"]["primary_contrast_ci95"]
+        raw_est = results["uncalibrated"]["primary_contrast"]
+        h1_direction = (cal_est is not None) and (cal_est < 0.0)
+        h1_ci_excludes_zero = (cal_ci is not None) and (cal_ci[1] < 0.0)
+        h2_calibration_shift = (
+            (cal_est is not None) and (raw_est is not None) and (cal_est < raw_est)
+        )
+        h2_sign_flip = (
+            (cal_est is not None) and (raw_est is not None) and (raw_est > 0.0) and (cal_est < 0.0)
+        )
+
+        def _mean_unmarked_auroc(arm_name: str) -> float | None:
+            vals = [
+                secondary[f"{arm_name}_correlated_seed{s}"]["unmarked_auroc"]
+                for s in seeds
+                if f"{arm_name}_correlated_seed{s}" in secondary
+                and secondary[f"{arm_name}_correlated_seed{s}"]["unmarked_auroc"] is not None
+            ]
+            return (sum(vals) / len(vals)) if vals else None
+
+        late_auc = _mean_unmarked_auroc("late")
+        early_auc = _mean_unmarked_auroc("early")
+        h3_tradeoff = (late_auc is not None) and (early_auc is not None) and (late_auc > early_auc)
+        results["confirmation_verdict"] = {
+            "H1_late_exceeds_early_calibrated": h1_direction,
+            "H1_ci95_strictly_negative": h1_ci_excludes_zero,
+            "H2_calibration_reduces_early_minus_late": h2_calibration_shift,
+            "H2_full_sign_flip": h2_sign_flip,
+            "H3_late_exceeds_early_unmarked_auroc": h3_tradeoff,
+            "late_unmarked_auroc_corr": late_auc,
+            "early_unmarked_auroc_corr": early_auc,
+        }
+
     (pilot_dir / "analysis_summary.json").write_text(
         json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8",
     )
 
     # Generate concise markdown report
     lines = [
-        "# Paired Cue Pilot Analysis",
+        f"# {report_title}",
         "",
         f"- **Patients evaluated:** {len(patient_ids)}",
         f"- **Seeds:** {seeds}",
@@ -218,6 +255,17 @@ def analyze_pilot(
         r_s = f"{r_val:+.4f}" if r_val is not None else "n/a"
         d_s = f"{diff:+.4f}" if diff is not None else "n/a"
         lines.append(f"| {arm} | {c_s} | {r_s} | {d_s} |")
+
+    if "confirmation_verdict" in results:
+        v = results["confirmation_verdict"]
+        lines.extend([
+            "",
+            "## Locked Confirmation Hypothesis Verdict",
+            "",
+            f"- **H1 (Calibrated late > early, Δ < 0):** {v['H1_late_exceeds_early_calibrated']} (95% CI strictly < 0: {v['H1_ci95_strictly_negative']})",
+            f"- **H2 (Calibration shifts contrast downward / sign flip):** shift={v['H2_calibration_reduces_early_minus_late']}, full_sign_flip={v['H2_full_sign_flip']}",
+            f"- **H3 (Unmarked AUROC late > early):** {v['H3_late_exceeds_early_unmarked_auroc']} (late={v['late_unmarked_auroc_corr']:.3f}, early={v['early_unmarked_auroc_corr']:.3f})" if (v["late_unmarked_auroc_corr"] is not None and v["early_unmarked_auroc_corr"] is not None) else f"- **H3 (Unmarked AUROC late > early):** {v['H3_late_exceeds_early_unmarked_auroc']}",
+        ])
 
     report = "\n".join(lines) + "\n"
     (pilot_dir / "analysis_report.md").write_text(report, encoding="utf-8")

@@ -21,9 +21,9 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Sequence
 
-from .busbra import ImageRecord, prepare_busbra, prepare_busbra_pilot
+from .busbra import ImageRecord, prepare_busbra, prepare_busbra_confirmation, prepare_busbra_pilot
 from .calibration import binary_metrics, fit_temperature
-from .cues import apply_border_cue, assign_patient_cues, preprocess_image, verify_cue_visibility
+from .cues import apply_cue, assign_patient_cues, preprocess_image, verify_cue_visibility
 
 
 def _write_json(path: Path, payload: Any) -> None:
@@ -78,6 +78,8 @@ def _build_tensor_cache(
     cue_map: dict[str, int | None],
     processor: Any,
     border_px: int,
+    cue_family: str = "border",
+    marker_px: int = 24,
 ) -> "tuple[Any, Any]":
     """Preprocess images with assigned cues into a single CPU tensor + labels tensor."""
     import torch
@@ -87,7 +89,7 @@ def _build_tensor_cache(
     for rec in records:
         base = preprocess_image(rec.path)
         cue = cue_map[str(rec.patient_id)]
-        img = apply_border_cue(base, cue, border_px=border_px)
+        img = apply_cue(base, cue, cue_family=cue_family, border_px=border_px, marker_px=marker_px)
         images.append(img)
         labels.append(int(rec.label))
     inputs = processor(images=images, do_resize=False, do_center_crop=False, return_tensors="pt")
@@ -155,9 +157,12 @@ def train_single_fit(
     train_cfg = cfg["training"]
     cue_cfg = cfg["cue"]
     placement_cfg = cfg["placements"][arm]
-    border_px = int(cue_cfg["border_px"])
+    cue_family = str(cue_cfg.get("cue_family", "border"))
+    border_px = int(cue_cfg.get("border_px", 8))
+    marker_px = int(cue_cfg.get("marker_px", 24))
     batch_size = int(train_cfg["batch_size"])
     epochs = int(train_cfg["epochs"])
+    eval_records = getattr(data, "confirmation", None) if cfg.get("data", {}).get("eval_split") == "confirmation" else data.pilot
 
     # Load fresh pretrained encoder and inject matched-budget LoRA + seeded linear head.
     encoder = AutoModel.from_pretrained(
@@ -185,8 +190,12 @@ def train_single_fit(
     dev_cues = assign_patient_cues(
         data.development, regime=regime, alignment=float(cue_cfg["correlated_alignment"]), seed=seed + 17,
     )
-    train_x, train_y = _build_tensor_cache(data.train, train_cues, processor, border_px)
-    dev_x, _ = _build_tensor_cache(data.development, dev_cues, processor, border_px)
+    train_x, train_y = _build_tensor_cache(
+        data.train, train_cues, processor, border_px, cue_family=cue_family, marker_px=marker_px,
+    )
+    dev_x, _ = _build_tensor_cache(
+        data.development, dev_cues, processor, border_px, cue_family=cue_family, marker_px=marker_px,
+    )
 
     trainable_params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(
@@ -269,12 +278,12 @@ def train_single_fit(
     cal_before = binary_metrics(cal_labels, cal_lesion_logits, temperature=1.0)
     cal_after = binary_metrics(cal_labels, cal_lesion_logits, temperature=temperature)
 
-    # Evaluate on patient-disjoint paired pilot split across all 4 cue conditions.
+    # Evaluate on patient-disjoint held-out split across all 4 cue conditions.
     pilot_metrics: dict[str, Any] = {}
     prediction_rows: list[dict[str, Any]] = []
     for cond in ("aligned", "reversed", "randomized", "unmarked"):
-        raw_view_logits = _predict_logits(model, eval_tensors[f"pilot_{cond}"], batch_size, device)
-        lesion_rows, lesion_labels, lesion_logits = _group_lesion_logits(data.pilot, raw_view_logits)
+        raw_view_logits = _predict_logits(model, eval_tensors[f"eval_{cond}"], batch_size, device)
+        lesion_rows, lesion_labels, lesion_logits = _group_lesion_logits(eval_records, raw_view_logits)
         pilot_metrics[cond] = {
             "uncalibrated": binary_metrics(lesion_labels, lesion_logits, temperature=1.0),
             "calibrated": binary_metrics(lesion_labels, lesion_logits, temperature=temperature),
@@ -348,15 +357,29 @@ def run_pilot_study(
     selected_regimes = list(regimes) if regimes else list(cfg["cue"]["training_conditions"])
     selected_seeds = [int(s) for s in (seeds if seeds else cfg["training"]["seeds"])]
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Running pilot study on {device} ({len(selected_arms)} arms x {len(selected_regimes)} regimes x {len(selected_seeds)} seeds)", flush=True)
+    eval_split = str(cfg.get("data", {}).get("eval_split", "pilot"))
+    cue_family = str(cfg["cue"].get("cue_family", "border"))
+    border_px = int(cfg["cue"].get("border_px", 8))
+    marker_px = int(cfg["cue"].get("marker_px", 24))
 
-    data = prepare_busbra_pilot(cache_dir)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(
+        f"Running {eval_split} study ({cue_family} cue) on {device} "
+        f"({len(selected_arms)} arms x {len(selected_regimes)} regimes x {len(selected_seeds)} seeds)",
+        flush=True,
+    )
+
+    if eval_split == "confirmation":
+        data = prepare_busbra_confirmation(cache_dir)
+        eval_records = data.confirmation
+    else:
+        data = prepare_busbra_pilot(cache_dir)
+        eval_records = data.pilot
+
     processor = AutoImageProcessor.from_pretrained(
         cfg["backbone"]["model_id"],
         revision=cfg["backbone"]["model_revision"],
     )
-    border_px = int(cfg["cue"]["border_px"])
 
     # Precompute fixed evaluation tensors once (shared across all 24 fits).
     cal_cues = assign_patient_cues(
@@ -366,11 +389,11 @@ def run_pilot_study(
         seed=999,
     )
     eval_tensors = {
-        "calibration": _build_tensor_cache(data.calibration, cal_cues, processor, border_px)[0],
-        "pilot_aligned": _build_tensor_cache(data.pilot, assign_patient_cues(data.pilot, "aligned"), processor, border_px)[0],
-        "pilot_reversed": _build_tensor_cache(data.pilot, assign_patient_cues(data.pilot, "reversed"), processor, border_px)[0],
-        "pilot_randomized": _build_tensor_cache(data.pilot, assign_patient_cues(data.pilot, "randomized", float(cfg["cue"]["correlated_alignment"]), seed=2025), processor, border_px)[0],
-        "pilot_unmarked": _build_tensor_cache(data.pilot, assign_patient_cues(data.pilot, "unmarked"), processor, border_px)[0],
+        "calibration": _build_tensor_cache(data.calibration, cal_cues, processor, border_px, cue_family=cue_family, marker_px=marker_px)[0],
+        "eval_aligned": _build_tensor_cache(eval_records, assign_patient_cues(eval_records, "aligned"), processor, border_px, cue_family=cue_family, marker_px=marker_px)[0],
+        "eval_reversed": _build_tensor_cache(eval_records, assign_patient_cues(eval_records, "reversed"), processor, border_px, cue_family=cue_family, marker_px=marker_px)[0],
+        "eval_randomized": _build_tensor_cache(eval_records, assign_patient_cues(eval_records, "randomized", float(cfg["cue"]["correlated_alignment"]), seed=2025), processor, border_px, cue_family=cue_family, marker_px=marker_px)[0],
+        "eval_unmarked": _build_tensor_cache(eval_records, assign_patient_cues(eval_records, "unmarked"), processor, border_px, cue_family=cue_family, marker_px=marker_px)[0],
     }
 
     output_root = Path(output_root)
