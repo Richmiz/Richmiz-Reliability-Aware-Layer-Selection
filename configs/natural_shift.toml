@@ -1,0 +1,32 @@
+# Step 2. Freeze this file and the study plan before fitting any candidate.
+[backbone]
+model_id = "facebook/dinov2-small"
+model_revision = "ed25f3a31f01632728cabb09d1542f84ab7b0056"
+
+[training]
+seeds = [11, 23, 37, 53, 71]
+epochs = 8
+batch_size = 16
+learning_rate = 0.0003
+full_learning_rate = 0.00001
+weight_decay = 0.01
+
+[analysis]
+bootstrap_resamples = 2000
+bootstrap_seed = 42
+
+[placements.early]
+blocks = [1, 2, 3, 4]
+rank = 3
+
+[placements.middle]
+blocks = [5, 6, 7, 8]
+rank = 3
+
+[placements.late]
+blocks = [9, 10, 11, 12]
+rank = 3
+
+[placements.uniform]
+blocks = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+rank = 1

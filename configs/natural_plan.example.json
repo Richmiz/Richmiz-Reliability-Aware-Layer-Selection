@@ -1,0 +1,35 @@
+{
+  "run_id": "natural-shift-01",
+  "confirmation_sha256": "",
+  "min_nll_gain": null,
+  "max_auroc_drop": null,
+  "primary_external": "BrEaST",
+  "sources": {
+    "BUS-BRA": {
+      "release": "10.5281/zenodo.8231412",
+      "qualified": false,
+      "diagnosis_reference": "Biopsy pathology",
+      "patient_mapping": "BUS-BRA Case, grouped across all views",
+      "storage_terms": "",
+      "manifest_sha256": ""
+    },
+    "BUSI-WHU": {
+      "release": "10.17632/k6cpmwybk3.3",
+      "qualified": false,
+      "diagnosis_reference": "",
+      "patient_mapping": "",
+      "storage_terms": "",
+      "manifest_sha256": ""
+    }
+  },
+  "external": {
+    "BrEaST": {
+      "release": "10.7937/9WKK-Q141",
+      "qualified": false,
+      "diagnosis_reference": "",
+      "patient_mapping": "",
+      "storage_terms": "",
+      "manifest_sha256": ""
+    }
+  }
+}
