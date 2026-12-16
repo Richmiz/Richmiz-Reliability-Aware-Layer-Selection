@@ -20,6 +20,5 @@ This study tests whether early and late LoRA adapters learn to rely on a planted
 | `notebooks/00_colab_setup.ipynb` | Commit-pinned source checkout and live Drive preflight |
 | `src/layer_reliability/` | Python source, starting with the Drive preflight |
 | `scripts/run_feasibility.sh` | Entry point for the tracked Colab feasibility run |
-| `Reliability_Aware_Layer_Selection_Research_Proposal.md` | Original proposal |
 
 Keep code, notebooks with cleared outputs, and draft settings in Git. Keep image data, patient-level metadata and predictions, checkpoints, and run outputs in private storage permitted for each release. Use the pinned commit and exact data release to record provenance.
