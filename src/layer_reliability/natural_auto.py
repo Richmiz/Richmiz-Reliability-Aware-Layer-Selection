@@ -22,7 +22,7 @@ from .busbra import _sha256
 from .natural_data import import_busbra, make_manifest, validate_plan
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
-MASK_PATTERN = re.compile(r"(mask|tumor|other\d*|_gt\b)", re.IGNORECASE)
+MASK_PATTERN = re.compile(r"(_mask|mask_|_tumor$|_other\d*$|_gt$)", re.IGNORECASE)
 
 
 def ensure_drive_checkpoint_folder(folder_name: str = "natural_shift_checkpoints", service: Any = None) -> str:
@@ -50,22 +50,29 @@ def ensure_drive_checkpoint_folder(folder_name: str = "natural_shift_checkpoints
 
 
 def _extract_zips_if_needed(cohort_dir: Path) -> None:
-    """Extract any .zip archives placed inside ``cohort_dir`` (once)."""
+    """Recursively extract any .zip archives placed inside ``cohort_dir`` (handles Mendeley nested ZIPs)."""
     marker = cohort_dir / ".extracted_zips.json"
     done = set(json.loads(marker.read_text(encoding="utf-8"))) if marker.is_file() else set()
-    zips = sorted(cohort_dir.glob("*.zip"))
     changed = False
-    for zpath in zips:
-        if zpath.name in done:
-            continue
-        with zipfile.ZipFile(zpath) as zf:
-            for member in zf.namelist():
-                target = (cohort_dir / member).resolve()
-                if not target.is_relative_to(cohort_dir.resolve()):
-                    raise ValueError(f"Unsafe zip member path: {member}")
-            zf.extractall(cohort_dir)
-        done.add(zpath.name)
-        changed = True
+    for _ in range(4):
+        zips = sorted(p for p in cohort_dir.rglob("*.zip") if p.is_file())
+        extracted_this_pass = False
+        for zpath in zips:
+            key = zpath.relative_to(cohort_dir).as_posix()
+            if key in done:
+                continue
+            target_dir = zpath.parent
+            with zipfile.ZipFile(zpath) as zf:
+                for member in zf.namelist():
+                    target = (target_dir / member).resolve()
+                    if not target.is_relative_to(cohort_dir.resolve()):
+                        raise ValueError(f"Unsafe zip member path: {member}")
+                zf.extractall(target_dir)
+            done.add(key)
+            changed = True
+            extracted_this_pass = True
+        if not extracted_this_pass:
+            break
     if changed:
         marker.write_text(json.dumps(sorted(done), indent=2) + "\n", encoding="utf-8")
 
@@ -74,6 +81,9 @@ def _all_images(cohort_dir: Path) -> list[Path]:
     imgs = []
     for p in sorted(cohort_dir.rglob("*")):
         if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
+            continue
+        rel_dirs = [part.lower() for part in p.relative_to(cohort_dir).parts[:-1]]
+        if any(d in ("mask", "masks", "gt", "ground_truth", "labels") or "mask" in d for d in rel_dirs):
             continue
         if MASK_PATTERN.search(p.stem):
             continue
@@ -173,8 +183,9 @@ def _prepare_busi_whu(cohort_dir: Path, external: bool = False) -> str:
 
     imgs = _all_images(cohort_dir)
     if not imgs:
+        found = [p.relative_to(cohort_dir).as_posix() for p in sorted(cohort_dir.rglob("*")) if p.is_file()][:15]
         raise FileNotFoundError(
-            f"No BUSI-WHU images found in {cohort_dir}. "
+            f"No BUSI-WHU images found in {cohort_dir}. Files currently present: {found}. "
             "Download BUSI-WHU v3 from https://data.mendeley.com/datasets/k6cpmwybk3/3 "
             "and place the ZIP (or extracted benign/ and malignant/ folders) inside this folder."
         )
@@ -201,9 +212,56 @@ def _prepare_busi_whu(cohort_dir: Path, external: bool = False) -> str:
         })
 
     if not rows_out:
+        # Fallback: parse Patient_infos_BUSI-WHU.xlsx (or any spreadsheet) if labels aren't in folder names
+        img_by_name = {p.name.lower(): p.relative_to(cohort_dir).as_posix() for p in imgs}
+        img_by_stem = {p.stem.lower(): p.relative_to(cohort_dir).as_posix() for p in imgs}
+        tables = sorted(
+            p for p in cohort_dir.rglob("*")
+            if p.is_file() and p.suffix.lower() in {".xlsx", ".csv"} and p.name not in ("manifest.csv", "verified.csv")
+        )
+        for table in tables:
+            if table.suffix.lower() == ".xlsx":
+                import openpyxl
+                wb = openpyxl.load_workbook(table, read_only=True, data_only=True)
+                try:
+                    ws = wb[wb.sheetnames[0]]
+                    vals = ws.values
+                    headers = [str(h).strip() if h is not None else "" for h in next(vals)]
+                    raw_rows = [dict(zip(headers, r)) for r in vals if any(r)]
+                finally:
+                    wb.close()
+            else:
+                with table.open(encoding="utf-8-sig", newline="") as fh:
+                    raw_rows = list(csv.DictReader(fh))
+                headers = list(raw_rows[0].keys()) if raw_rows else []
+
+            h_lower = {h.lower(): h for h in headers}
+            img_col = next((h_lower[k] for k in h_lower if any(w in k for w in ("image", "file", "name", "id", "path"))), None)
+            cls_col = next((h_lower[k] for k in h_lower if any(w in k for w in ("class", "label", "pathol", "diag", "type", "benign", "malign"))), None)
+            if not (img_col and cls_col):
+                continue
+            for idx, r in enumerate(raw_rows):
+                raw_id = str(r.get(img_col) or "").strip()
+                raw_cls = str(r.get(cls_col) or "").strip().lower()
+                if "malign" in raw_cls or raw_cls == "1":
+                    lbl = "malignant"
+                elif "benign" in raw_cls or raw_cls == "0":
+                    lbl = "benign"
+                else:
+                    continue
+                rel = img_by_name.get(Path(raw_id).name.lower()) or img_by_stem.get(Path(raw_id).stem.lower())
+                if not rel:
+                    continue
+                pid = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(raw_id).stem).strip("_") or f"row_{idx}"
+                rows_out.append({"path": rel, "patient_id": pid, "lesion_id": pid, "label": lbl})
+            if rows_out:
+                break
+
+    if not rows_out:
+        sample_files = [p.relative_to(cohort_dir).as_posix() for p in sorted(cohort_dir.rglob("*")) if p.is_file()][:15]
         raise ValueError(
-            f"Found images in {cohort_dir}, but could not infer benign/malignant labels "
-            "from folder or file names."
+            f"Found images in {cohort_dir}, but could not infer benign/malignant labels. "
+            f"Sample files: {sample_files}"
         )
 
     verified = cohort_dir / "verified.csv"
