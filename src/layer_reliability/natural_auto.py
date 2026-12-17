@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 import zipfile
 from pathlib import Path
@@ -49,13 +50,27 @@ def ensure_drive_checkpoint_folder(folder_name: str = "natural_shift_checkpoints
     return str(created["id"])
 
 
+def _iter_files(folder: Path) -> list[Path]:
+    """Walk ``folder`` following symlinks (required for Google Drive shortcuts in Colab)."""
+    root = folder.resolve()
+    if not root.is_dir():
+        return []
+    out: list[Path] = []
+    for dirpath, _, filenames in os.walk(root, followlinks=True):
+        base = Path(dirpath)
+        for name in sorted(filenames):
+            out.append(base / name)
+    return sorted(out)
+
+
 def _extract_zips_if_needed(cohort_dir: Path) -> None:
     """Recursively extract any .zip archives placed inside ``cohort_dir`` (handles Mendeley nested ZIPs)."""
+    cohort_dir = cohort_dir.resolve()
     marker = cohort_dir / ".extracted_zips.json"
     done = set(json.loads(marker.read_text(encoding="utf-8"))) if marker.is_file() else set()
     changed = False
     for _ in range(4):
-        zips = sorted(p for p in cohort_dir.rglob("*.zip") if p.is_file())
+        zips = [p for p in _iter_files(cohort_dir) if p.suffix.lower() == ".zip"]
         extracted_this_pass = False
         for zpath in zips:
             key = zpath.relative_to(cohort_dir).as_posix()
@@ -65,7 +80,7 @@ def _extract_zips_if_needed(cohort_dir: Path) -> None:
             with zipfile.ZipFile(zpath) as zf:
                 for member in zf.namelist():
                     target = (target_dir / member).resolve()
-                    if not target.is_relative_to(cohort_dir.resolve()):
+                    if not target.is_relative_to(cohort_dir):
                         raise ValueError(f"Unsafe zip member path: {member}")
                 zf.extractall(target_dir)
             done.add(key)
@@ -78,9 +93,10 @@ def _extract_zips_if_needed(cohort_dir: Path) -> None:
 
 
 def _all_images(cohort_dir: Path) -> list[Path]:
+    cohort_dir = cohort_dir.resolve()
     imgs = []
-    for p in sorted(cohort_dir.rglob("*")):
-        if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
+    for p in _iter_files(cohort_dir):
+        if p.suffix.lower() not in IMAGE_EXTS:
             continue
         rel_dirs = [part.lower() for part in p.relative_to(cohort_dir).parts[:-1]]
         if any(d in ("mask", "masks", "gt", "ground_truth", "labels") or "mask" in d for d in rel_dirs):
@@ -108,10 +124,11 @@ def _prepare_breast_tcia(cohort_dir: Path, external: bool = True) -> str:
         )
 
     # Locate clinical Excel or CSV table
-    tables = sorted(
-        p for p in cohort_dir.rglob("*")
-        if p.is_file() and p.suffix.lower() in {".xlsx", ".csv"} and p.name != "manifest.csv" and p.name != "verified.csv"
-    )
+    cohort_dir = cohort_dir.resolve()
+    tables = [
+        p for p in _iter_files(cohort_dir)
+        if p.suffix.lower() in {".xlsx", ".csv"} and p.name not in ("manifest.csv", "verified.csv")
+    ]
     if not tables:
         raise FileNotFoundError(
             f"No BrEaST clinical spreadsheet (.xlsx/.csv) found in {cohort_dir}."
@@ -181,9 +198,10 @@ def _prepare_busi_whu(cohort_dir: Path, external: bool = False) -> str:
         return _sha256(manifest)
     _extract_zips_if_needed(cohort_dir)
 
+    cohort_dir = cohort_dir.resolve()
     imgs = _all_images(cohort_dir)
     if not imgs:
-        found = [p.relative_to(cohort_dir).as_posix() for p in sorted(cohort_dir.rglob("*")) if p.is_file()][:15]
+        found = [p.relative_to(cohort_dir).as_posix() for p in _iter_files(cohort_dir)][:15]
         raise FileNotFoundError(
             f"No BUSI-WHU images found in {cohort_dir}. Files currently present: {found}. "
             "Download BUSI-WHU v3 from https://data.mendeley.com/datasets/k6cpmwybk3/3 "
@@ -215,10 +233,10 @@ def _prepare_busi_whu(cohort_dir: Path, external: bool = False) -> str:
         # Fallback: parse Patient_infos_BUSI-WHU.xlsx (or any spreadsheet) if labels aren't in folder names
         img_by_name = {p.name.lower(): p.relative_to(cohort_dir).as_posix() for p in imgs}
         img_by_stem = {p.stem.lower(): p.relative_to(cohort_dir).as_posix() for p in imgs}
-        tables = sorted(
-            p for p in cohort_dir.rglob("*")
-            if p.is_file() and p.suffix.lower() in {".xlsx", ".csv"} and p.name not in ("manifest.csv", "verified.csv")
-        )
+        tables = [
+            p for p in _iter_files(cohort_dir)
+            if p.suffix.lower() in {".xlsx", ".csv"} and p.name not in ("manifest.csv", "verified.csv")
+        ]
         for table in tables:
             if table.suffix.lower() == ".xlsx":
                 import openpyxl
@@ -258,7 +276,7 @@ def _prepare_busi_whu(cohort_dir: Path, external: bool = False) -> str:
                 break
 
     if not rows_out:
-        sample_files = [p.relative_to(cohort_dir).as_posix() for p in sorted(cohort_dir.rglob("*")) if p.is_file()][:15]
+        sample_files = [p.relative_to(cohort_dir).as_posix() for p in _iter_files(cohort_dir)][:15]
         raise ValueError(
             f"Found images in {cohort_dir}, but could not infer benign/malignant labels. "
             f"Sample files: {sample_files}"
@@ -281,30 +299,33 @@ DEFAULT_CONFIRMATION_RECORD = """# Sealed Confirmation Record (BUS-BRA Corner-Ma
 
 
 def _has_real_files(folder: Path) -> bool:
-    if not folder.is_dir():
-        return False
-    return any(p.is_file() and not p.name.startswith(".") for p in folder.rglob("*"))
+    return any(not p.name.startswith(".") for p in _iter_files(folder))
 
 
 def discover_step2_paths(drive_root: Path = Path("/content/drive/MyDrive")) -> dict[str, Path]:
     """Auto-locate the non-empty Step 2 data folder and confirmation report under MyDrive.
 
-    Avoids empty duplicate folders created by earlier runs.
+    Resolves Google Drive shortcuts (symlinks) so Python 3.13 walks them reliably.
     """
     drive_root = Path(drive_root)
     candidates: list[Path] = []
-    # Check common paths first (fast), then shallow search (depth <= 3)
-    for rel in (
-        "Reliability-Aware-Layer-Selection",
-        "Research/Reliability-Aware-Layer-Selection",
-    ):
-        p = drive_root / rel
-        if p.is_dir():
-            candidates.append(p)
+    # Check direct Drive shortcut target + common paths first
+    direct_paths = [
+        drive_root.parent / ".shortcut-targets-by-id" / "1OONi6cU72_N1DVlwM84-r7KZbiocEKex" / "Reliability-Aware-Layer-Selection",
+        drive_root / "Reliability-Aware-Layer-Selection",
+        drive_root / "Research" / "Reliability-Aware-Layer-Selection",
+    ]
+    for p in direct_paths:
+        if p.exists():
+            resolved = p.resolve()
+            if resolved.is_dir() and resolved not in candidates:
+                candidates.append(resolved)
     for depth_pat in ("*", "*/*", "*/*/*"):
         for p in sorted(drive_root.glob(depth_pat)):
-            if p.is_dir() and p.name == "Reliability-Aware-Layer-Selection" and p not in candidates:
-                candidates.append(p)
+            if p.name == "Reliability-Aware-Layer-Selection" and p.exists():
+                resolved = p.resolve()
+                if resolved.is_dir() and resolved not in candidates:
+                    candidates.append(resolved)
 
     # Prefer the candidate that actually has data files (BUSI-WHU / BrEaST) or confirmation report
     def _score(root: Path) -> tuple[int, int, int]:
