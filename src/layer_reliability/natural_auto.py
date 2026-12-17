@@ -15,6 +15,8 @@ import csv
 import json
 import os
 import re
+import subprocess
+import tarfile
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -56,9 +58,12 @@ def _iter_files(folder: Path) -> list[Path]:
     if not root.is_dir():
         return []
     out: list[Path] = []
-    for dirpath, _, filenames in os.walk(root, followlinks=True):
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+        dirnames[:] = [d for d in dirnames if d != "__MACOSX" and not d.startswith(".")]
         base = Path(dirpath)
         for name in sorted(filenames):
+            if name.startswith("._"):
+                continue
             out.append(base / name)
     return sorted(out)
 
@@ -70,19 +75,32 @@ def _extract_zips_if_needed(cohort_dir: Path) -> None:
     done = set(json.loads(marker.read_text(encoding="utf-8"))) if marker.is_file() else set()
     changed = False
     for _ in range(4):
-        zips = [p for p in _iter_files(cohort_dir) if p.suffix.lower() == ".zip"]
+        zips = [p for p in _iter_files(cohort_dir) if p.suffix.lower() in {".zip", ".rar", ".7z"}]
         extracted_this_pass = False
         for zpath in zips:
             key = zpath.relative_to(cohort_dir).as_posix()
             if key in done:
                 continue
             target_dir = zpath.parent
-            with zipfile.ZipFile(zpath) as zf:
-                for member in zf.namelist():
-                    target = (target_dir / member).resolve()
-                    if not target.is_relative_to(cohort_dir):
-                        raise ValueError(f"Unsafe zip member path: {member}")
-                zf.extractall(target_dir)
+            if zipfile.is_zipfile(zpath):
+                with zipfile.ZipFile(zpath) as zf:
+                    for member in zf.namelist():
+                        target = (target_dir / member).resolve()
+                        if not target.is_relative_to(cohort_dir):
+                            raise ValueError(f"Unsafe zip member path: {member}")
+                    zf.extractall(target_dir)
+            else:
+                header = zpath.read_bytes()[:16]
+                if header.startswith(b"\x1f\x8b"):
+                    with tarfile.open(zpath, "r:*") as tf:
+                        tf.extractall(target_dir)
+                elif header.startswith((b"Rar!", b"7z\xbc\xaf\x27\x1c")):
+                    subprocess.run(["7z", "x", "-y", f"-o{target_dir}", str(zpath)], check=True)
+                else:
+                    raise ValueError(
+                        f"Archive {zpath.name} ({zpath.stat().st_size} bytes) is not a valid ZIP/RAR/7z "
+                        f"(header={header!r}). Re-download or check the file in Drive."
+                    )
             done.add(key)
             changed = True
             extracted_this_pass = True
