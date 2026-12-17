@@ -220,9 +220,12 @@ def _prepare_breast_tcia(cohort_dir: Path, external: bool = True) -> str:
             continue
 
         for r in raw_rows:
-            fname = str(r.get(img_col) or "").strip()
-            cid = str(r.get(case_col) or "").strip()
-            cls = str(r.get(cls_col) or "").strip().lower()
+            v_img = r.get(img_col)
+            v_cid = r.get(case_col)
+            v_cls = r.get(cls_col)
+            fname = "" if v_img is None else str(v_img).strip()
+            cid = "" if v_cid is None else str(v_cid).strip()
+            cls = "" if v_cls is None else str(v_cls).strip().lower()
             if not fname or not cid or cls not in ("benign", "malignant", "0", "1"):
                 continue
             rel = img_by_name.get(Path(fname).name.lower())
@@ -314,24 +317,34 @@ def _prepare_busi_whu(cohort_dir: Path, external: bool = False) -> str:
                 headers = list(raw_rows[0].keys()) if raw_rows else []
 
             h_lower = {h.lower(): h for h in headers}
-            img_col = next((h_lower[k] for k in h_lower if any(w in k for w in ("image", "file", "name", "id", "path"))), None)
-            cls_col = next((h_lower[k] for k in h_lower if any(w in k for w in ("class", "label", "pathol", "diag", "type", "benign", "malign"))), None)
+            img_col = (
+                h_lower.get("img_names")
+                or h_lower.get("image_filename")
+                or next((h_lower[k] for k in h_lower if any(w in k for w in ("img", "image_file", "filename", "path"))), None)
+            )
+            pid_col = h_lower.get("patient_index") or h_lower.get("patient_id") or h_lower.get("caseid")
+            cls_col = next((h_lower[k] for k in h_lower if any(w in k for w in ("benign", "malign", "class", "label", "pathol", "diag"))), None)
             if not (img_col and cls_col):
                 continue
             for idx, r in enumerate(raw_rows):
-                raw_id = str(r.get(img_col) or "").strip()
-                raw_cls = str(r.get(cls_col) or "").strip().lower()
-                if "malign" in raw_cls or raw_cls == "1":
+                v_img = r.get(img_col)
+                v_cls = r.get(cls_col)
+                v_pid = r.get(pid_col) if pid_col else None
+                raw_id = "" if v_img is None else str(v_img).strip()
+                raw_cls = "" if v_cls is None else str(v_cls).strip().lower()
+                if "malign" in raw_cls or raw_cls in ("1", "1.0"):
                     lbl = "malignant"
-                elif "benign" in raw_cls or raw_cls == "0":
+                elif "benign" in raw_cls or raw_cls in ("0", "0.0"):
                     lbl = "benign"
                 else:
                     continue
                 rel = img_by_name.get(Path(raw_id).name.lower()) or img_by_stem.get(Path(raw_id).stem.lower())
                 if not rel:
                     continue
-                pid = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(raw_id).stem).strip("_") or f"row_{idx}"
-                rows_out.append({"path": rel, "patient_id": pid, "lesion_id": pid, "label": lbl})
+                raw_pid = ("" if v_pid is None else str(v_pid).strip()) or Path(raw_id).stem
+                pid = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_pid).strip("_") or f"row_{idx}"
+                lid = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(raw_id).stem).strip("_") or pid
+                rows_out.append({"path": rel, "patient_id": pid, "lesion_id": lid, "label": lbl})
             if rows_out:
                 break
 
