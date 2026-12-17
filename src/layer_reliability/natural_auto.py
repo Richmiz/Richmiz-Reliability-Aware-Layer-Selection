@@ -23,7 +23,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from .busbra import _sha256
+from .busbra import _screen_reused_images, _sha256
 from .natural_data import import_busbra, make_manifest, validate_plan
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
@@ -167,11 +167,53 @@ def _all_images(cohort_dir: Path) -> list[Path]:
     return imgs
 
 
-def _prepare_breast_tcia(cohort_dir: Path, external: bool = True) -> str:
+def _filter_near_duplicates(
+    cohort_dir: Path,
+    rows_out: list[dict[str, str]],
+    prefix: str,
+    existing_screen_rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, str]]:
+    """Exclude any patients in ``rows_out`` flagged as exact/near-duplicates (same screen as BUS-BRA)."""
+    screen_rows = list(existing_screen_rows or [])
+    for r in rows_out:
+        screen_rows.append({"patient_id": prefix + r["patient_id"], "path": (cohort_dir / r["path"]).resolve()})
+    flagged, summary = _screen_reused_images(screen_rows)
+    if not flagged:
+        return rows_out
+    kept = [r for r in rows_out if (prefix + r["patient_id"]) not in flagged]
+    print(
+        f"  [dedup] Excluded {len(rows_out) - len(kept)} row(s) across flagged patients "
+        f"(near_pairs={summary['near_duplicate_pairs_across_patients']}, "
+        f"exact_groups={summary['decoded_duplicate_groups_across_patients']})",
+        flush=True,
+    )
+    return kept
+
+
+def _manifest_screen_rows(cohort_dir: Path) -> list[dict[str, Any]]:
+    manifest = cohort_dir / "manifest.csv"
+    if not manifest.is_file():
+        return []
+    rows = []
+    with manifest.open(encoding="utf-8-sig", newline="") as fh:
+        for r in csv.DictReader(fh):
+            rows.append({"patient_id": r["patient_id"], "path": (cohort_dir / r["path"]).resolve()})
+    return rows
+
+
+def _prepare_breast_tcia(
+    cohort_dir: Path,
+    external: bool = True,
+    existing_screen_rows: list[dict[str, Any]] | None = None,
+) -> str:
     """Auto-build manifest.csv for BrEaST (TCIA 10.7937/9WKK-Q141)."""
+    cohort_dir = cohort_dir.resolve()
     manifest = cohort_dir / "manifest.csv"
     if manifest.is_file():
-        return _sha256(manifest)
+        flagged, _ = _screen_reused_images(list(existing_screen_rows or []) + _manifest_screen_rows(cohort_dir))
+        if not flagged:
+            return _sha256(manifest)
+        manifest.unlink()
     _extract_zips_if_needed(cohort_dir)
 
     # Index all non-mask images by basename for resilient relative-path lookup
@@ -246,6 +288,7 @@ def _prepare_breast_tcia(cohort_dir: Path, external: bool = True) -> str:
             "Expected columns Image_filename, CaseID, Classification."
         )
 
+    rows_out = _filter_near_duplicates(cohort_dir, rows_out, prefix="breast-", existing_screen_rows=existing_screen_rows)
     verified = cohort_dir / "verified.csv"
     with verified.open("w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=["path", "patient_id", "lesion_id", "label"])
@@ -254,11 +297,19 @@ def _prepare_breast_tcia(cohort_dir: Path, external: bool = True) -> str:
     return make_manifest(cohort_dir, verified, manifest, external=external, prefix="breast-")
 
 
-def _prepare_busi_whu(cohort_dir: Path, external: bool = False) -> str:
+def _prepare_busi_whu(
+    cohort_dir: Path,
+    external: bool = False,
+    existing_screen_rows: list[dict[str, Any]] | None = None,
+) -> str:
     """Auto-build manifest.csv for BUSI-WHU (Mendeley 10.17632/k6cpmwybk3.3)."""
+    cohort_dir = cohort_dir.resolve()
     manifest = cohort_dir / "manifest.csv"
     if manifest.is_file():
-        return _sha256(manifest)
+        flagged, _ = _screen_reused_images(list(existing_screen_rows or []) + _manifest_screen_rows(cohort_dir))
+        if not flagged:
+            return _sha256(manifest)
+        manifest.unlink()
     _extract_zips_if_needed(cohort_dir)
 
     cohort_dir = cohort_dir.resolve()
@@ -355,6 +406,7 @@ def _prepare_busi_whu(cohort_dir: Path, external: bool = False) -> str:
             f"Sample files: {sample_files}"
         )
 
+    rows_out = _filter_near_duplicates(cohort_dir, rows_out, prefix="whu-", existing_screen_rows=existing_screen_rows)
     verified = cohort_dir / "verified.csv"
     with verified.open("w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=["path", "patient_id", "lesion_id", "label"])
@@ -477,16 +529,18 @@ def auto_prepare_step2(
         busbra_sha = _sha256(busbra_manifest)
     else:
         busbra_sha = import_busbra(busbra_dir, busbra_manifest)["manifest"]
+    screen_rows = _manifest_screen_rows(busbra_dir)
 
-    # 2. BUSI-WHU (second source cohort)
+    # 2. BUSI-WHU (second source cohort, screened against itself + BUS-BRA)
     whu_dir = data_root / "BUSI-WHU"
     whu_dir.mkdir(parents=True, exist_ok=True)
-    whu_sha = _prepare_busi_whu(whu_dir, external=False)
+    whu_sha = _prepare_busi_whu(whu_dir, external=False, existing_screen_rows=screen_rows)
+    screen_rows.extend(_manifest_screen_rows(whu_dir))
 
-    # 3. BrEaST (primary external cohort)
+    # 3. BrEaST (primary external cohort, screened against itself + both sources)
     breast_dir = data_root / "BrEaST"
     breast_dir.mkdir(parents=True, exist_ok=True)
-    breast_sha = _prepare_breast_tcia(breast_dir, external=True)
+    breast_sha = _prepare_breast_tcia(breast_dir, external=True, existing_screen_rows=screen_rows)
 
     plan = {
         "run_id": run_id,
