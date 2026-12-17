@@ -159,7 +159,7 @@ def _all_images(cohort_dir: Path) -> list[Path]:
         if p.suffix.lower() not in IMAGE_EXTS:
             continue
         rel_dirs = [part.lower() for part in p.relative_to(cohort_dir).parts[:-1]]
-        if any(d in ("mask", "masks", "gt", "ground_truth", "labels") or "mask" in d for d in rel_dirs):
+        if any(d in ("mask", "masks", "gt", "ground_truth", "labels") for d in rel_dirs):
             continue
         if MASK_PATTERN.search(p.stem):
             continue
