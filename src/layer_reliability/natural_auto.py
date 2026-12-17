@@ -94,8 +94,10 @@ def _extract_zips_if_needed(cohort_dir: Path) -> None:
                 if header.startswith(b"\x1f\x8b"):
                     with tarfile.open(zpath, "r:*") as tf:
                         tf.extractall(target_dir)
-                elif header.startswith((b"Rar!", b"7z\xbc\xaf\x27\x1c")):
-                    subprocess.run(["7z", "x", "-y", f"-o{target_dir}", str(zpath)], check=True)
+                elif header.startswith((b"Rar!", b"7z\xbc\xaf\x27\x1c", b"PK\x03\x04")):
+                    proc = subprocess.run(["7z", "x", "-y", f"-o{target_dir}", str(zpath)], check=False)
+                    if proc.returncode not in (0, 1):
+                        subprocess.run(["unzip", "-o", "-q", str(zpath), "-d", str(target_dir)], check=False)
                 else:
                     raise ValueError(
                         f"Archive {zpath.name} ({zpath.stat().st_size} bytes) is not a valid ZIP/RAR/7z "
