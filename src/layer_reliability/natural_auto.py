@@ -15,8 +15,10 @@ import csv
 import json
 import os
 import re
+import shutil
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -94,10 +96,33 @@ def _extract_zips_if_needed(cohort_dir: Path) -> None:
                 if header.startswith(b"\x1f\x8b"):
                     with tarfile.open(zpath, "r:*") as tf:
                         tf.extractall(target_dir)
-                elif header.startswith((b"Rar!", b"7z\xbc\xaf\x27\x1c", b"PK\x03\x04")):
-                    proc = subprocess.run(["7z", "x", "-y", f"-o{target_dir}", str(zpath)], check=False)
-                    if proc.returncode not in (0, 1):
-                        subprocess.run(["unzip", "-o", "-q", str(zpath), "-d", str(target_dir)], check=False)
+                elif header.startswith(b"PK\x03\x04"):
+                    # First try copying off Drive FUSE to local /tmp (fixes FUSE seek glitches)
+                    extracted = False
+                    with tempfile.TemporaryDirectory() as td:
+                        local_zip = Path(td) / zpath.name
+                        shutil.copy2(zpath, local_zip)
+                        if zipfile.is_zipfile(local_zip):
+                            with zipfile.ZipFile(local_zip) as zf:
+                                for member in zf.namelist():
+                                    target = (target_dir / member).resolve()
+                                    if not target.is_relative_to(cohort_dir):
+                                        raise ValueError(f"Unsafe zip member path: {member}")
+                                zf.extractall(target_dir)
+                            extracted = True
+                        elif shutil.which("unzip"):
+                            subprocess.run(["unzip", "-o", "-q", str(local_zip), "-d", str(target_dir)], check=False)
+                            extracted = True
+                        elif shutil.which("7z"):
+                            subprocess.run(["7z", "x", "-y", f"-o{target_dir}", str(local_zip)], check=False)
+                            extracted = True
+                    if not extracted:
+                        raise ValueError(f"Could not extract {zpath.name} (zipfile/unzip/7z unavailable).")
+                elif header.startswith((b"Rar!", b"7z\xbc\xaf\x27\x1c")):
+                    tool = shutil.which("7z") or shutil.which("unrar")
+                    if not tool:
+                        raise ValueError(f"Archive {zpath.name} requires 7z or unrar.")
+                    subprocess.run([tool, "x", "-y", f"-o{target_dir}", str(zpath)], check=True)
                 else:
                     raise ValueError(
                         f"Archive {zpath.name} ({zpath.stat().st_size} bytes) is not a valid ZIP/RAR/7z "
