@@ -75,6 +75,9 @@ def _extract_zips_if_needed(cohort_dir: Path) -> None:
     cohort_dir = cohort_dir.resolve()
     marker = cohort_dir / ".extracted_zips.json"
     done = set(json.loads(marker.read_text(encoding="utf-8"))) if marker.is_file() else set()
+    # If a previous attempt marked a zip done but produced zero images, retry it.
+    if done and not _all_images(cohort_dir):
+        done.clear()
     changed = False
     for _ in range(4):
         zips = [p for p in _iter_files(cohort_dir) if p.suffix.lower() in {".zip", ".rar", ".7z"}]
@@ -84,6 +87,7 @@ def _extract_zips_if_needed(cohort_dir: Path) -> None:
             if key in done:
                 continue
             target_dir = zpath.parent
+            before_count = len(_iter_files(cohort_dir))
             if zipfile.is_zipfile(zpath):
                 with zipfile.ZipFile(zpath) as zf:
                     for member in zf.namelist():
@@ -97,27 +101,28 @@ def _extract_zips_if_needed(cohort_dir: Path) -> None:
                     with tarfile.open(zpath, "r:*") as tf:
                         tf.extractall(target_dir)
                 elif header.startswith(b"PK\x03\x04"):
-                    # First try copying off Drive FUSE to local /tmp (fixes FUSE seek glitches)
-                    extracted = False
                     with tempfile.TemporaryDirectory() as td:
                         local_zip = Path(td) / zpath.name
                         shutil.copy2(zpath, local_zip)
                         if zipfile.is_zipfile(local_zip):
                             with zipfile.ZipFile(local_zip) as zf:
-                                for member in zf.namelist():
-                                    target = (target_dir / member).resolve()
-                                    if not target.is_relative_to(cohort_dir):
-                                        raise ValueError(f"Unsafe zip member path: {member}")
                                 zf.extractall(target_dir)
-                            extracted = True
-                        elif shutil.which("unzip"):
-                            subprocess.run(["unzip", "-o", "-q", str(local_zip), "-d", str(target_dir)], check=False)
-                            extracted = True
-                        elif shutil.which("7z"):
-                            subprocess.run(["7z", "x", "-y", f"-o{target_dir}", str(local_zip)], check=False)
-                            extracted = True
-                    if not extracted:
-                        raise ValueError(f"Could not extract {zpath.name} (zipfile/unzip/7z unavailable).")
+                        else:
+                            # Attempt to repair missing EOCD via `zip -FF` or extract via `bsdtar`/`jar`/`unzip`
+                            repaired = Path(td) / "repaired.zip"
+                            if shutil.which("zip"):
+                                subprocess.run(
+                                    ["zip", "-FF", str(local_zip), "--out", str(repaired)],
+                                    input="y\n", text=True, check=False,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                )
+                            if repaired.is_file() and zipfile.is_zipfile(repaired):
+                                with zipfile.ZipFile(repaired) as zf:
+                                    zf.extractall(target_dir)
+                            elif shutil.which("bsdtar"):
+                                subprocess.run(["bsdtar", "-xf", str(local_zip), "-C", str(target_dir)], check=False)
+                            elif shutil.which("unzip"):
+                                subprocess.run(["unzip", "-o", "-q", str(local_zip), "-d", str(target_dir)], check=False)
                 elif header.startswith((b"Rar!", b"7z\xbc\xaf\x27\x1c")):
                     tool = shutil.which("7z") or shutil.which("unrar")
                     if not tool:
@@ -128,6 +133,13 @@ def _extract_zips_if_needed(cohort_dir: Path) -> None:
                         f"Archive {zpath.name} ({zpath.stat().st_size} bytes) is not a valid ZIP/RAR/7z "
                         f"(header={header!r}). Re-download or check the file in Drive."
                     )
+            after_count = len(_iter_files(cohort_dir))
+            if after_count <= before_count:
+                raise ValueError(
+                    f"Archive {zpath.name} ({zpath.stat().st_size} bytes) extracted 0 files — "
+                    "the file in Drive appears truncated/corrupted. Please re-upload a complete copy of "
+                    f"{zpath.name} (or upload its extracted benign/ and malignant/ folders directly)."
+                )
             done.add(key)
             changed = True
             extracted_this_pass = True
