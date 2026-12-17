@@ -42,7 +42,9 @@ class Store:
         self.folder = folder
         self.index = {}
         if service is None:
-            if folder or "COLAB_RELEASE_TAG" in os.environ or "COLAB_GPU" in os.environ:
+            on_colab = "COLAB_RELEASE_TAG" in os.environ or "COLAB_GPU" in os.environ
+            on_mounted_drive = str(self.root.resolve()).startswith("/content/drive/")
+            if folder or (on_colab and not on_mounted_drive):
                 raise RuntimeError("Colab requires a private Drive destination")
             for file in self.root.glob("*/*/receipt.json"):
                 if file.parent.parent.name != "pending":

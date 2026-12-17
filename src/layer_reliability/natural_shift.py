@@ -164,8 +164,9 @@ def run_study(args):
     if args.phase == "audit":
         print(json.dumps(Cohorts.load_sources(args.data, plan).audit, indent=2))
         return
-    if "google.colab" in sys.modules and not args.drive_folder:
-        raise ValueError("Colab requires private Drive checkpointing")
+    on_mounted_drive = str(args.output.resolve()).startswith("/content/drive/")
+    if "google.colab" in sys.modules and not args.drive_folder and not on_mounted_drive:
+        raise ValueError("Colab requires private Drive checkpointing (--drive-folder or --output under /content/drive/)")
     service = drive_service(args.drive_folder) if args.drive_folder else None
     args.output.mkdir(parents=True, exist_ok=True)
     with FileLock(str(args.output / (plan["run_id"] + ".lock")), timeout=0):
