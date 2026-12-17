@@ -116,9 +116,12 @@ def _extract_zips_if_needed(cohort_dir: Path) -> None:
                                     input="y\n", text=True, check=False,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 )
-                            if repaired.is_file() and zipfile.is_zipfile(repaired):
-                                with zipfile.ZipFile(repaired) as zf:
-                                    zf.extractall(target_dir)
+                            if repaired.is_file() and repaired.stat().st_size > 0:
+                                if shutil.which("unzip"):
+                                    subprocess.run(["unzip", "-o", "-q", str(repaired), "-d", str(target_dir)], check=False)
+                                elif zipfile.is_zipfile(repaired):
+                                    with zipfile.ZipFile(repaired) as zf:
+                                        zf.extractall(target_dir)
                             elif shutil.which("bsdtar"):
                                 subprocess.run(["bsdtar", "-xf", str(local_zip), "-C", str(target_dir)], check=False)
                             elif shutil.which("unzip"):
